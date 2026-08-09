@@ -40,9 +40,6 @@ MANAGED_VALUES = {
     "model_reasoning_effort": "max",
 }
 MANAGED_KEYS = tuple(MANAGED_VALUES)
-ASSIGNMENT_RE = re.compile(r"^[ \t]*(model|model_reasoning_effort)[ \t]*=")
-DEVELOPER_INSTRUCTIONS_RE = re.compile(r"^[ \t]*developer_instructions[ \t]*=")
-TABLE_HEADER_RE = re.compile(r"^[ \t]*\[\[")
 SINGLE_TABLE_HEADER_RE = re.compile(r"^[ \t]*\[")
 
 MISSING_TEMPLATE = '''name = "luna_worker"
@@ -65,14 +62,16 @@ Work only on the concrete task delegated by the primary agent.
 '''
 
 
-def _line_without_ending(line: str) -> str:
-    return line.rstrip("\r\n")
+@dataclass(frozen=True)
+class AssignmentSpan:
+    start: int
+    end: int
 
 
-def _line_ending(line: str) -> str:
-    if line.endswith("\r\n"):
+def _line_ending(text: str) -> str:
+    if text.endswith("\r\n"):
         return "\r\n"
-    if line.endswith("\n"):
+    if text.endswith("\n"):
         return "\n"
     return ""
 
@@ -81,68 +80,138 @@ def _newline_convention(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
-def _update_multiline_quote(content: str, quote: str | None) -> str | None:
+def _line_end(text: str, start: int) -> int:
+    newline = text.find("\n", start)
+    return len(text) if newline == -1 else newline + 1
+
+
+def _find_assignment_equals(line: str) -> int | None:
+    quote: str | None = None
     index = 0
-    while index < len(content):
-        if quote is not None:
-            closing = content.find(quote, index)
-            if closing == -1:
-                return quote
-            quote = None
-            index = closing + 3
-            continue
-
-        if content[index] == "#":
+    while index < len(line):
+        character = line[index]
+        if quote == "basic":
+            if character == "\\":
+                index += 2
+                continue
+            if character == '"':
+                quote = None
+        elif quote == "literal":
+            if character == "'":
+                quote = None
+        elif character == "#":
             return None
-        if content.startswith('"""', index):
-            quote = '"""'
-            index += 3
-            continue
-        if content.startswith("'''", index):
-            quote = "'''"
-            index += 3
-            continue
+        elif character == '"':
+            quote = "basic"
+        elif character == "'":
+            quote = "literal"
+        elif character == "=":
+            return index
         index += 1
-    return quote
+    return None
 
 
-def _top_level_locations(text: str) -> tuple[dict[str, list[int]], int | None, int | None]:
+def _assignment_end(text: str, start: int) -> int:
+    quote: str | None = None
+    nesting = 0
+    index = start
+    while index < len(text):
+        character = text[index]
+        if quote == "basic":
+            if character == "\\":
+                index += 2
+                continue
+            if character == '"':
+                quote = None
+        elif quote == "literal":
+            if character == "'":
+                quote = None
+        elif quote == "multiline_basic":
+            if character == "\\":
+                index += 2
+                continue
+            if text.startswith('"""', index):
+                quote = None
+                index += 3
+                continue
+        elif quote == "multiline_literal":
+            if text.startswith("'''", index):
+                quote = None
+                index += 3
+                continue
+        elif character == "#":
+            line_end = _line_end(text, index)
+            if nesting == 0:
+                return line_end
+            index = line_end
+            continue
+        elif text.startswith('"""', index):
+            quote = "multiline_basic"
+            index += 3
+            continue
+        elif text.startswith("'''", index):
+            quote = "multiline_literal"
+            index += 3
+            continue
+        elif character == '"':
+            quote = "basic"
+        elif character == "'":
+            quote = "literal"
+        elif character in "[{":
+            nesting += 1
+        elif character in "]}" and nesting:
+            nesting -= 1
+        elif character == "\n" and nesting == 0:
+            return index + 1
+        index += 1
+    return len(text)
+
+
+def _top_level_locations(
+    text: str,
+) -> tuple[dict[str, list[AssignmentSpan]], int | None, int | None]:
     assignments = {key: [] for key in MANAGED_KEYS}
     developer_instructions: int | None = None
     first_table: int | None = None
-    in_table = False
-    multiline_quote: str | None = None
-    lines = text.splitlines(keepends=True)
+    index = 0
 
-    for index, line in enumerate(lines):
-        content = _line_without_ending(line)
-        was_in_multiline = multiline_quote is not None
-        multiline_quote = _update_multiline_quote(content, multiline_quote)
-        if was_in_multiline:
+    while index < len(text):
+        line_end = _line_end(text, index)
+        content = text[index:line_end].rstrip("\r\n")
+        stripped = content.lstrip(" \t")
+        if not stripped or stripped.startswith("#"):
+            index = line_end
             continue
-
         if SINGLE_TABLE_HEADER_RE.match(content):
-            in_table = True
-            if first_table is None:
-                first_table = index
-            continue
-        if in_table:
+            first_table = index
+            break
+
+        equals = _find_assignment_equals(content)
+        if equals is None:
+            index = line_end
             continue
 
-        assignment = ASSIGNMENT_RE.match(content)
-        if assignment:
-            assignments[assignment.group(1)].append(index)
-        if developer_instructions is None and DEVELOPER_INSTRUCTIONS_RE.match(content):
+        key = content[:equals].strip()
+        end = _assignment_end(text, index + equals + 1)
+        if key in MANAGED_KEYS:
+            assignments[key].append(AssignmentSpan(index, end))
+        if key == "developer_instructions" and developer_instructions is None:
             developer_instructions = index
+        index = end
 
     return assignments, developer_instructions, first_table
 
 
-def _duplicate_detail(assignments: dict[str, list[int]]) -> str | None:
+def _duplicate_detail(assignments: dict[str, list[AssignmentSpan]]) -> str | None:
     for key, locations in assignments.items():
         if len(locations) > 1:
             return f"duplicate top-level {key} assignments"
     return None
+
+
+def _read_text(path: Path) -> str:
+    with path.open(encoding="utf-8", newline="") as target:
+        return target.read()
 
 
 def inspect_target(path: Path) -> Inspection:
@@ -154,7 +223,7 @@ def inspect_target(path: Path) -> Inspection:
         return Inspection(State.UNSUPPORTED, "target is not a regular file")
 
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_text(path)
     except UnicodeDecodeError:
         return Inspection(State.INVALID, "target is not valid UTF-8")
 
@@ -173,9 +242,9 @@ def inspect_target(path: Path) -> Inspection:
     return Inspection(State.DRIFTED, "managed assignments need repair")
 
 
-def _assignment_is_compliant(line: str, key: str) -> bool:
+def _assignment_is_compliant(text: str, span: AssignmentSpan, key: str) -> bool:
     try:
-        return tomllib.loads(_line_without_ending(line)).get(key) == MANAGED_VALUES[key]
+        return tomllib.loads(text[span.start : span.end]).get(key) == MANAGED_VALUES[key]
     except tomllib.TOMLDecodeError:
         return False
 
@@ -186,36 +255,44 @@ def render_repair(text: str) -> str:
     if duplicate_detail is not None:
         raise ValueError(duplicate_detail)
 
-    lines = text.splitlines(keepends=True)
     newline = _newline_convention(text)
     missing: list[str] = []
+    replacements: list[tuple[int, int, str]] = []
 
     for key in MANAGED_KEYS:
-        locations = assignments[key]
-        if not locations:
+        spans = assignments[key]
+        if not spans:
             missing.append(key)
             continue
-        location = locations[0]
-        if not _assignment_is_compliant(lines[location], key):
-            lines[location] = f'{key} = "{MANAGED_VALUES[key]}"{_line_ending(lines[location])}'
-
-    if not missing:
-        return "".join(lines)
+        span = spans[0]
+        if not _assignment_is_compliant(text, span, key):
+            replacements.append(
+                (
+                    span.start,
+                    span.end,
+                    f'{key} = "{MANAGED_VALUES[key]}"{_line_ending(text[span.start : span.end])}',
+                )
+            )
 
     insertion_index = (
         developer_instructions
         if developer_instructions is not None
         else first_table
         if first_table is not None
-        else len(lines)
+        else len(text)
     )
-    insertion = "".join(f'{key} = "{MANAGED_VALUES[key]}"{newline}' for key in missing)
-    if insertion_index == len(lines) and text and not text.endswith(("\n", "\r")):
-        insertion = newline + insertion.rstrip("\r\n")
-    elif insertion_index > 0 and not _line_ending(lines[insertion_index - 1]):
-        insertion = newline + insertion
-    lines.insert(insertion_index, insertion)
-    return "".join(lines)
+    if missing:
+        insertion = "".join(f'{key} = "{MANAGED_VALUES[key]}"{newline}' for key in missing)
+        if insertion_index == len(text) and text and not text.endswith(("\n", "\r")):
+            insertion = newline + insertion.rstrip("\r\n")
+        elif insertion_index > 0 and not text[:insertion_index].endswith(("\n", "\r")):
+            insertion = newline + insertion
+        replacements.append((insertion_index, insertion_index, insertion))
+
+    repaired = text
+    for start, end, replacement in sorted(replacements, reverse=True):
+        repaired = repaired[:start] + replacement + repaired[end:]
+    return repaired
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -260,7 +337,12 @@ def apply_target(path: Path) -> Inspection:
         atomic_write(path, MISSING_TEMPLATE)
         return Inspection(State.COMPLIANT, "created compliant target")
 
-    repaired = render_repair(path.read_text(encoding="utf-8"))
+    text = _read_text(path)
+    try:
+        repaired = render_repair(text)
+        tomllib.loads(repaired)
+    except (ValueError, tomllib.TOMLDecodeError) as error:
+        return Inspection(State.INVALID, f"rendered repair is invalid TOML: {error}")
     atomic_write(path, repaired)
     repaired_inspection = inspect_target(path)
     if repaired_inspection.state is not State.COMPLIANT:

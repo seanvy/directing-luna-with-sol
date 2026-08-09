@@ -72,6 +72,67 @@ model = "text inside instructions"
         )
         self.assertEqual(expected, after)
 
+    def test_apply_preserves_crlf_when_repairing(self) -> None:
+        before = (
+            'name = "luna_worker"\r\n'
+            'model = "wrong-model"\r\n'
+            'model_reasoning_effort = "medium"\r\n'
+            'sandbox_mode = "read-only"\r\n'
+        )
+        expected = before.replace(
+            'model = "wrong-model"\r\n', 'model = "gpt-5.6-luna"\r\n'
+        ).replace(
+            'model_reasoning_effort = "medium"\r\n',
+            'model_reasoning_effort = "max"\r\n',
+        )
+        self.write(before)
+
+        result = self.run_manager("--apply")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(expected.encode(), self.target.read_bytes())
+
+    def test_apply_replaces_complete_multiline_managed_assignment(self) -> None:
+        before = (
+            'name = "luna_worker"\n'
+            'model = """wrong\n'
+            'multiline value"""\n'
+            'model_reasoning_effort = "medium"\n'
+            'sandbox_mode = "read-only"\n'
+        )
+        expected = (
+            'name = "luna_worker"\n'
+            'model = "gpt-5.6-luna"\n'
+            'model_reasoning_effort = "max"\n'
+            'sandbox_mode = "read-only"\n'
+        )
+        self.write(before)
+
+        result = self.run_manager("--apply")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(expected, self.target.read_text())
+
+    def test_apply_ignores_triple_delimiters_inside_single_line_strings(self) -> None:
+        before = (
+            'description = \'literal """ delimiter\'\n'
+            'note = "basic \'\'\' delimiter"\n'
+            'model = "wrong-model"\n'
+            'model_reasoning_effort = "medium"\n'
+        )
+        expected = before.replace(
+            'model = "wrong-model"\n', 'model = "gpt-5.6-luna"\n'
+        ).replace(
+            'model_reasoning_effort = "medium"\n',
+            'model_reasoning_effort = "max"\n',
+        )
+        self.write(before)
+
+        result = self.run_manager("--apply")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(expected, self.target.read_text())
+
     def test_apply_inserts_a_missing_managed_key(self) -> None:
         self.write('name = "luna_worker"\nmodel = "gpt-5.6-luna"\ndeveloper_instructions = "ok"\n')
         result = self.run_manager("--apply")
