@@ -140,9 +140,12 @@ def _assignment_end(text: str, start: int) -> int:
                 index += 3
                 continue
         elif character == "#":
-            line_end = _line_end(text, index)
             if nesting == 0:
-                return line_end
+                comment_start = index
+                while comment_start > start and text[comment_start - 1] in " \t":
+                    comment_start -= 1
+                return comment_start
+            line_end = _line_end(text, index)
             index = line_end
             continue
         elif text.startswith('"""', index):

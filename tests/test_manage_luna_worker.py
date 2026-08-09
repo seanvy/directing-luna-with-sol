@@ -5,15 +5,26 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
-SCRIPT = Path(
-    os.environ.get(
-        "LUNA_MANAGER_SCRIPT",
-        "/Users/shixingliang/Documents/Codex/2026-08-09/ru-h/work/directing-luna-with-sol/skills/directing-luna-with-sol/scripts/manage_luna_worker.py",
+def manager_script_path() -> Path:
+    override = os.environ.get("LUNA_MANAGER_SCRIPT")
+    if override:
+        return Path(override)
+    return (
+        Path(__file__).resolve().parents[1]
+        / "skills"
+        / "directing-luna-with-sol"
+        / "scripts"
+        / "manage_luna_worker.py"
     )
-)
+
+
+SCRIPT = manager_script_path()
+
+
 class LunaWorkerManagerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()
@@ -71,6 +82,51 @@ model = "text inside instructions"
             'model_reasoning_effort = "max"\n',
         )
         self.assertEqual(expected, after)
+
+    def test_apply_preserves_inline_comment_when_repairing_assignment(self) -> None:
+        before = (
+            'name = "luna_worker"\n'
+            'model = "wrong" # keep this comment\n'
+            'model_reasoning_effort = "max"\n'
+            'sandbox_mode = "read-only"\n'
+        )
+        self.write(before)
+
+        result = self.run_manager("--apply")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            before.replace('model = "wrong"', 'model = "gpt-5.6-luna"'),
+            self.target.read_text(),
+        )
+
+    def test_manager_script_path_defaults_relative_to_test_file(self) -> None:
+        module = sys.modules[__name__]
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                module,
+                "__file__",
+                "/fresh-clone/tests/test_manage_luna_worker.py",
+            ),
+        ):
+            self.assertEqual(
+                manager_script_path(),
+                Path(
+                    "/fresh-clone/skills/directing-luna-with-sol/scripts/"
+                    "manage_luna_worker.py"
+                ),
+            )
+
+    def test_manager_script_path_honors_environment_override(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"LUNA_MANAGER_SCRIPT": "/custom/manage_luna_worker.py"},
+            clear=True,
+        ):
+            self.assertEqual(
+                manager_script_path(), Path("/custom/manage_luna_worker.py")
+            )
 
     def test_apply_preserves_crlf_when_repairing(self) -> None:
         before = (
