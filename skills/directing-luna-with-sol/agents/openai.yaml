@@ -1,0 +1,4 @@
+interface:
+  display_name: "Direct Luna with Sol"
+  short_description: "Configure Luna workers and delegate bounded work from Sol"
+  default_prompt: "Use $directing-luna-with-sol to configure luna_worker and have Sol delegate bounded work to Luna, wait, and review the result."

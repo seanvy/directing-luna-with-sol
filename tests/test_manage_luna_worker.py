@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -15,9 +14,6 @@ SCRIPT = Path(
         "/Users/shixingliang/Documents/Codex/2026-08-09/ru-h/work/directing-luna-with-sol/skills/directing-luna-with-sol/scripts/manage_luna_worker.py",
     )
 )
-MANAGED_LINE = re.compile(r"^(model|model_reasoning_effort)\s*=", re.MULTILINE)
-
-
 class LunaWorkerManagerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()
@@ -68,12 +64,13 @@ model = "text inside instructions"
         result = self.run_manager("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         after = self.target.read_text()
-        self.assertIn('model = "gpt-5.6-luna"', after)
-        self.assertIn('model_reasoning_effort = "max"', after)
-        self.assertEqual(
-            MANAGED_LINE.sub("__MANAGED_ASSIGNMENT__", before),
-            MANAGED_LINE.sub("__MANAGED_ASSIGNMENT__", after),
+        expected = before.replace(
+            'model = "wrong-model"\n', 'model = "gpt-5.6-luna"\n'
+        ).replace(
+            'model_reasoning_effort = "medium"\n',
+            'model_reasoning_effort = "max"\n',
         )
+        self.assertEqual(expected, after)
 
     def test_apply_inserts_a_missing_managed_key(self) -> None:
         self.write('name = "luna_worker"\nmodel = "gpt-5.6-luna"\ndeveloper_instructions = "ok"\n')
