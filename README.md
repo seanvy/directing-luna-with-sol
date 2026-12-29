@@ -14,7 +14,7 @@ From the official Skill Installer environment, install the repository subtree:
 
 ```bash
 python3 ~/.codex/skills/.system/skill-installer/scripts/install-skill-from-github.py \
-  --repo sxl1993/directing-luna-with-sol \
+  --repo seanvy/directing-luna-with-sol \
   --path skills/directing-luna-with-sol
 ```
 
